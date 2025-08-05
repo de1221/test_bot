@@ -1,0 +1,104 @@
+// ======= FRONTEND (Mini App HTML) =======
+// Сохрани как index.html и задеплой на Vercel или Netlify
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Мини-приложение</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    input, button { display: block; width: 100%; margin: 10px 0; padding: 10px; font-size: 16px; }
+    button { background: black; color: white; border: none; }
+  </style>
+</head>
+<body>
+  <h2>Оставьте свои данные</h2>
+  <form id="user-form">
+    <input type="text" name="name" placeholder="Имя" required />
+    <input type="tel" name="phone" placeholder="Телефон" required />
+    <input type="email" name="email" placeholder="Email (необязательно)" />
+    <button type="submit">Отправить</button>
+  </form>
+
+  <script>
+    const tg = window.Telegram.WebApp;
+    tg.expand();
+
+    document.getElementById('user-form').onsubmit = (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const data = {
+        name: form.name.value,
+        phone: form.phone.value,
+        email: form.email.value
+      };
+      tg.sendData(JSON.stringify(data));
+      tg.close();
+    };
+  </script>
+</body>
+</html>
+
+// ======= BACKEND (Python + aiogram) =======
+# pip install aiogram gspread oauth2client apscheduler
+from aiogram import Bot, Dispatcher, types
+from aiogram.types import WebAppInfo
+from aiogram.utils import executor
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+import gspread, json, datetime
+from oauth2client.service_account import ServiceAccountCredentials
+
+API_TOKEN = 'YOUR_BOT_TOKEN'
+WEBAPP_URL = 'https://yourdomain.com'  # адрес твоего мини-приложения
+
+bot = Bot(token=API_TOKEN)
+dp = Dispatcher(bot)
+scheduler = AsyncIOScheduler()
+
+# Подключение к Google Sheets
+scope = ["https://spreadsheets.google.com/feeds", 'https://www.googleapis.com/auth/drive']
+creds = ServiceAccountCredentials.from_json_keyfile_name("google_creds.json", scope)
+client = gspread.authorize(creds)
+sheet = client.open("Telegram Leads").sheet1
+
+@dp.message_handler(commands=['start'])
+async def start(msg: types.Message):
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("Открыть форму", web_app=WebAppInfo(url=WEBAPP_URL)))
+    await msg.answer("Привет! Заполни форму 👇", reply_markup=kb)
+
+@dp.message_handler(content_types=types.ContentType.WEB_APP_DATA)
+async def handle_webapp(msg: types.Message):
+    data = json.loads(msg.web_app_data.data)
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    sheet.append_row([msg.from_user.full_name, data['name'], data['phone'], data.get('email', ''), now])
+    await msg.answer_document(open("your_file.pdf", "rb"))
+    await msg.answer("✅ Спасибо! Файл уже у тебя. Мы свяжемся в ближайшие дни.")
+
+    scheduler.add_job(send_day1, 'date', run_date=datetime.datetime.now() + datetime.timedelta(days=1), args=[msg.chat.id])
+
+async def send_day1(chat_id):
+    await bot.send_message(chat_id, "👋 Привет! Напоминаем, что вы можете забронировать установку или связаться с менеджером.", reply_markup=followup_kb())
+    scheduler.add_job(send_day2, 'date', run_date=datetime.datetime.now() + datetime.timedelta(days=2), args=[chat_id])
+
+async def send_day2(chat_id):
+    await bot.send_message(chat_id, "📌 Остались вопросы? Мы всегда на связи!", reply_markup=followup_kb())
+
+def followup_kb():
+    kb = types.InlineKeyboardMarkup()
+    kb.add(
+        types.InlineKeyboardButton("📞 Связаться с менеджером", callback_data="contact"),
+        types.InlineKeyboardButton("🛠 Забронировать установку", callback_data="book")
+    )
+    return kb
+
+@dp.callback_query_handler(lambda c: c.data in ['contact', 'book'])
+async def callbacks(call: types.CallbackQuery):
+    action = 'Запрос на связь' if call.data == 'contact' else 'Бронирование'
+    sheet.append_row([call.from_user.full_name, '', '', '', datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), action])
+    await call.message.answer("✅ Ваш запрос принят!")
+
+if __name__ == '__main__':
+    scheduler.start()
+    executor.start_polling(dp, skip_updates=True)
